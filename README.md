@@ -26,6 +26,16 @@ Repository: <https://github.com/dariulone/cyberpunk-vr-port>
 4. **Restart the game after the first launch.** The first start creates the port's files (its settings and
    config); the plugin is fully on from the next start.
 
+### Linux/Proton
+
+Update the games launch options to include the following to force proton to inject the mod.
+
+> WINEDLLOVERRIDES="powrprof.dll=n,b" %command%
+
+If you have CET and RED4Ext combine them like so.
+
+> WINEDLLOVERRIDES="version.dll,winmm.dll,powrprof.dll=n,b" %command%
+
 ## Controls
 
 The controllers are merged into the game's own gamepad, so the game's *Settings → Key Bindings → Controller*
