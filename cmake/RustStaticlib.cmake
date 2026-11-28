@@ -9,9 +9,27 @@ if(TARGET cvr_rust)
 endif()
 
 get_filename_component(CVR_REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
-find_program(CVR_CARGO cargo HINTS "$ENV{USERPROFILE}/.cargo/bin" REQUIRED)
+find_program(CVR_CARGO cargo HINTS "$ENV{USERPROFILE}/.cargo/bin" "$ENV{HOME}/.cargo/bin" REQUIRED)
 set(CVR_RUST_TARGET_DIR "${CMAKE_BINARY_DIR}/cargo")
-set(CVR_RUST_LIB "${CVR_RUST_TARGET_DIR}/release/cvr_rust.lib")
+# Built on Linux (cmake/msvc-wine.cmake): cargo builds for the Windows target (rust/rust-toolchain.toml installs it),
+# the C a crate's build script compiles (cvr-engine's cc) goes to the toolchain's cl, and cvr-render's build script runs
+# the Windows dxc.exe under Wine. Natively the host is that target and cargo's own defaults are kept.
+set(CVR_RUST_CROSS_ENV)
+set(CVR_RUST_TARGET_ARGS)
+set(cvr_rust_profile_dir release)
+if(CVR_MSVC_WINE)
+    set(CVR_RUST_CROSS_ENV
+        CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=${CMAKE_LINKER}
+        CC_x86_64_pc_windows_msvc=${CMAKE_C_COMPILER}
+        CXX_x86_64_pc_windows_msvc=${CMAKE_CXX_COMPILER}
+        AR_x86_64_pc_windows_msvc=${CMAKE_AR})
+    if(CVR_DXC_EXECUTABLE MATCHES "\\.exe$" AND CVR_WINE_EXECUTABLE)
+        list(APPEND CVR_RUST_CROSS_ENV CVR_DXC_LAUNCHER=${CVR_WINE_EXECUTABLE})
+    endif()
+    set(CVR_RUST_TARGET_ARGS --target x86_64-pc-windows-msvc)
+    set(cvr_rust_profile_dir x86_64-pc-windows-msvc/release)
+endif()
+set(CVR_RUST_LIB "${CVR_RUST_TARGET_DIR}/${cvr_rust_profile_dir}/cvr_rust.lib")
 
 # The redscript release whose compiler ships beside the plugin (CMakeLists.txt's CVR_REDSCRIPT_TAG), for the log.
 if(DEFINED CVR_REDSCRIPT_TAG)
@@ -34,7 +52,8 @@ else()
 endif()
 add_custom_target(cvr_rust_build ALL
     COMMAND ${CMAKE_COMMAND} -E env CVR_REDSCRIPT_VERSION=${CVR_RUST_REDSCRIPT_VERSION} ${CVR_RUST_DXC_ENV}
-            ${CVR_CARGO} build --release --locked -p cvr-ffi ${CVR_RUST_FEATURE_ARGS}
+            ${CVR_RUST_CROSS_ENV}
+            ${CVR_CARGO} build --release --locked -p cvr-ffi ${CVR_RUST_FEATURE_ARGS} ${CVR_RUST_TARGET_ARGS}
             --manifest-path "${CVR_REPO_ROOT}/rust/Cargo.toml" --target-dir "${CVR_RUST_TARGET_DIR}"
     BYPRODUCTS ${CVR_RUST_LIB}
     WORKING_DIRECTORY "${CVR_REPO_ROOT}/rust"

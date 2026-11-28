@@ -72,12 +72,27 @@ FetchContent_GetProperties(redscript)
 if(NOT redscript_POPULATED)
   FetchContent_Populate(redscript)
 endif()
-find_program(CVR_CARGO cargo HINTS "$ENV{USERPROFILE}/.cargo/bin" REQUIRED)
+find_program(CVR_CARGO cargo HINTS "$ENV{USERPROFILE}/.cargo/bin" "$ENV{HOME}/.cargo/bin" REQUIRED)
+# Built on Linux (cmake/msvc-wine.cmake): cargo builds for the Windows target and links with the toolchain's
+# link.exe (`rustup target add x86_64-pc-windows-msvc` first); any C a crate's build script compiles goes to cl.
+# Natively the host is that target, and cargo's own defaults are kept -- under any other toolchain file too.
+set(cvr_cargo_env)
+set(cvr_cargo_target_args)
+set(cvr_cargo_profile_dir release)
+if(CVR_MSVC_WINE)
+  set(cvr_cargo_env ${CMAKE_COMMAND} -E env
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=${CMAKE_LINKER}
+      CC_x86_64_pc_windows_msvc=${CMAKE_C_COMPILER}
+      CXX_x86_64_pc_windows_msvc=${CMAKE_CXX_COMPILER}
+      AR_x86_64_pc_windows_msvc=${CMAKE_AR})
+  set(cvr_cargo_target_args --target x86_64-pc-windows-msvc)
+  set(cvr_cargo_profile_dir x86_64-pc-windows-msvc/release)
+endif()
 # One target directory per tag: a changed tag builds its own library instead of finding the old one up to date.
-set(CVR_SCC_LIB "${CMAKE_BINARY_DIR}/redscript/${CVR_REDSCRIPT_TAG}/release/scc_lib.dll")
+set(CVR_SCC_LIB "${CMAKE_BINARY_DIR}/redscript/${CVR_REDSCRIPT_TAG}/${cvr_cargo_profile_dir}/scc_lib.dll")
 add_custom_command(
   OUTPUT ${CVR_SCC_LIB}
-  COMMAND ${CVR_CARGO} build --release --locked -p scc-lib
+  COMMAND ${cvr_cargo_env} ${CVR_CARGO} build --release --locked -p scc-lib ${cvr_cargo_target_args}
           --manifest-path "${redscript_SOURCE_DIR}/Cargo.toml"
           --target-dir "${CMAKE_BINARY_DIR}/redscript/${CVR_REDSCRIPT_TAG}"
   WORKING_DIRECTORY ${redscript_SOURCE_DIR}
@@ -255,15 +270,33 @@ target_link_options(cyberpunkvrport_stereo PRIVATE /EXPORT:Main /EXPORT:Query /E
 if(CVR_RUST_VRIK)
     # The exported variables Rust defines: the tools read them by name, as they read the C++ ones (rust/exported-data.txt).
     file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/rust/exported-data.txt CVR_RUST_EXPORTED_DATA REGEX "^[A-Za-z_][A-Za-z0-9_]*$")
+    # Built on Linux (cmake/msvc-wine.cmake): ~2,800 /EXPORT options are over 32,767 characters, the most a Windows
+    # command line (Wine's too) holds, so link.exe never starts. They go in a module-definition file instead (link reads
+    # no response file named inside Ninja's own); Visual Studio puts the options in a response file of its own.
+    set(cvr_export_def "EXPORTS\n")
     foreach(name IN LISTS CVR_RUST_EXPORTED_DATA)
-        target_link_options(cyberpunkvrport_stereo PRIVATE /EXPORT:${name},DATA)
+        if(CVR_MSVC_WINE)
+            string(APPEND cvr_export_def "    ${name} DATA\n")
+        else()
+            target_link_options(cyberpunkvrport_stereo PRIVATE /EXPORT:${name},DATA)
+        endif()
     endforeach()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/rust/exported-data.txt)
     # The exported functions Rust defines (rust/crates/cvr-render/src/api_exports.rs).
     file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/rust/exported-functions.txt CVR_RUST_EXPORTED_FUNCTIONS REGEX "^[A-Za-z_][A-Za-z0-9_]*$")
     foreach(name IN LISTS CVR_RUST_EXPORTED_FUNCTIONS)
-        target_link_options(cyberpunkvrport_stereo PRIVATE /EXPORT:${name})
+        if(CVR_MSVC_WINE)
+            string(APPEND cvr_export_def "    ${name}\n")
+        else()
+            target_link_options(cyberpunkvrport_stereo PRIVATE /EXPORT:${name})
+        endif()
     endforeach()
+    if(CVR_MSVC_WINE)
+        set(cvr_export_def_file "${CMAKE_CURRENT_BINARY_DIR}/cyberpunkvrport_exports.def")
+        file(CONFIGURE OUTPUT "${cvr_export_def_file}" CONTENT "${cvr_export_def}" NEWLINE_STYLE UNIX)
+        target_link_options(cyberpunkvrport_stereo PRIVATE "/DEF:${cvr_export_def_file}")
+        set_property(TARGET cyberpunkvrport_stereo APPEND PROPERTY LINK_DEPENDS "${cvr_export_def_file}")
+    endif()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/rust/exported-functions.txt)
 endif()
 # The C++ headers whose logic Rust has taken over call it (each matched bit for bit by its test suite's trace case):
@@ -369,6 +402,7 @@ add_custom_command(TARGET cyberpunkvrport_stereo POST_BUILD
 #     cmake --build build --config Release --target xr_probe_layer
 add_subdirectory(tools/xr_probe)
 # rtti_dump_plugin -- patch-day RED4ext plugin: the running game's RTTI layouts as JSON (tools/rtti_dump).
+# Not in the repository: a checkout without it configures without the tool.
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/rtti_dump/CMakeLists.txt")
     add_subdirectory(tools/rtti_dump)
 endif()
