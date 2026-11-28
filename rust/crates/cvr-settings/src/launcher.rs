@@ -35,6 +35,17 @@ pub struct Launcher {
     pub desktop_rect: [i32; 4],
     pub desktop_maximized: i32,
     pub desktop_fullscreen: i32,
+    /// The immersive HUD (cvr-ffi mechanics::immersive_hud): the HUD's ammo, quick slots, crouch and button hints hidden,
+    /// the ammo shown on the weapon instead.
+    pub immersive_hud: i32,
+    /// The immersive HUD's wrist glance (cvr-xr wrist_glance.rs), in degrees off each cone's axis: the back of the
+    /// off-hand's wrist toward the headset, and the headset's forward toward the wrist.
+    pub wrist_cone: i32,
+    pub wrist_head_cone: i32,
+    /// The immersive HUD's ammo hologram (cvr-ffi ammo_holo_layout.rs): moved from its place by the gun, millimetres in
+    /// the gun's frame (X out to the side away from the gun, Y up, Z forward along the barrel), and its size, percent.
+    pub ammo_offset: [i32; 3],
+    pub ammo_scale: i32,
 }
 
 /// Before the file says otherwise.
@@ -53,6 +64,11 @@ pub const DEFAULTS: Launcher = Launcher {
     desktop_rect: [0; 4],
     desktop_maximized: 0,
     desktop_fullscreen: 0,
+    immersive_hud: 0,
+    wrist_cone: WRIST_CONE_DEFAULT,
+    wrist_head_cone: WRIST_HEAD_CONE_DEFAULT,
+    ammo_offset: [0; 3],
+    ammo_scale: 100,
 };
 
 /// g_launcherVrEnabled, cvr::GetMonitorOutput, g_pendingLauncherWeaponPlane, g_launcherCustomRes (main's VrCore.cpp and
@@ -63,6 +79,62 @@ pub static PENDING_WEAPON_PLANE: AtomicI32 = AtomicI32::new(-1);
 pub static CUSTOM_RES: AtomicI32 = AtomicI32::new(0);
 /// The launcher's "VR menu" pick, read by the menu's swipe (cvr-rig vr_menu.rs).
 pub static MENU_CALL: AtomicI32 = AtomicI32::new(MENU_CALL_AUTO);
+/// The immersive HUD switch (the launcher's and the settings panel's), read live by the HUD and the hologram.
+pub static IMMERSIVE_HUD: AtomicI32 = AtomicI32::new(0);
+
+/// The wrist glance's cones (Launcher::wrist_cone, wrist_head_cone), degrees, read live by the XR thread.
+pub const WRIST_CONE_DEFAULT: i32 = 20;
+pub const WRIST_HEAD_CONE_DEFAULT: i32 = 60;
+pub static WRIST_CONE: AtomicI32 = AtomicI32::new(WRIST_CONE_DEFAULT);
+pub static WRIST_HEAD_CONE: AtomicI32 = AtomicI32::new(WRIST_HEAD_CONE_DEFAULT);
+/// The wrist glance's cones, degrees: the wrist's, the headset's.
+pub fn wrist_cones() -> (i32, i32) {
+    (WRIST_CONE.load(Ordering::Relaxed), WRIST_HEAD_CONE.load(Ordering::Relaxed))
+}
+/// The settings panel's sliders: set and saved with the launcher's file.
+pub fn set_wrist_cones(wrist: i32, head: i32) {
+    let (wrist, head) = (wrist.clamp(1, 90), head.clamp(1, 90));
+    let a = WRIST_CONE.swap(wrist, Ordering::Relaxed);
+    let b = WRIST_HEAD_CONE.swap(head, Ordering::Relaxed);
+    if a != wrist || b != head {
+        cvr_launcher_save(0, 0);
+    }
+}
+
+/// The ammo hologram's offset (mm) and size (percent): Launcher::ammo_offset, ammo_scale, read live by the hologram.
+pub const AMMO_OFFSET_MAX_MM: i32 = 300;
+pub const AMMO_SCALE_RANGE: (i32, i32) = (25, 300);
+pub static AMMO_OFFSET: [AtomicI32; 3] = [const { AtomicI32::new(0) }; 3];
+pub static AMMO_SCALE: AtomicI32 = AtomicI32::new(100);
+/// The ammo hologram's offset in metres (out from the gun, up, forward) and its scale (1 its first size).
+pub fn ammo_placement() -> ([f64; 3], f64) {
+    let o = core::array::from_fn(|i| f64::from(AMMO_OFFSET[i].load(Ordering::Relaxed)) * 0.001);
+    (o, f64::from(AMMO_SCALE.load(Ordering::Relaxed)) * 0.01)
+}
+/// The settings panel's sliders: set and saved with the launcher's file.
+pub fn set_ammo_placement(offset_mm: [i32; 3], scale: i32) {
+    let mut changed = false;
+    for (slot, v) in AMMO_OFFSET.iter().zip(offset_mm) {
+        let v = v.clamp(-AMMO_OFFSET_MAX_MM, AMMO_OFFSET_MAX_MM);
+        changed |= slot.swap(v, Ordering::Relaxed) != v;
+    }
+    let scale = scale.clamp(AMMO_SCALE_RANGE.0, AMMO_SCALE_RANGE.1);
+    changed |= AMMO_SCALE.swap(scale, Ordering::Relaxed) != scale;
+    if changed {
+        cvr_launcher_save(0, 0);
+    }
+}
+
+/// The immersive HUD is on.
+pub fn immersive_hud() -> bool {
+    IMMERSIVE_HUD.load(Ordering::Relaxed) != 0
+}
+/// The settings panel's switch: set and saved with the launcher's file at once.
+pub fn set_immersive_hud(on: bool) {
+    if IMMERSIVE_HUD.swap(on as i32, Ordering::Relaxed) != on as i32 {
+        cvr_launcher_save(0, 0);
+    }
+}
 
 /// The VR menu's call: by the headset picked (Quest 3: its thumbrest, every other headset: the left stick held in),
 /// the thumbrest, the left stick held in, or the right grip held -- each with the right hand's swipe down.
@@ -137,6 +209,16 @@ pub unsafe fn parse_line(line: *const c_char, l: &mut Launcher) {
         } else if crt::scan(line, c"menu_call = %d", &[crt::ptr(&mut v)]) == 1 {
             l.menu_call = parse_menu_call(v);
         } else if crt::scan(line, c"desktop_window_rect = %d,%d,%d,%d", &[crt::ptr(&mut l.desktop_rect[0]), crt::ptr(&mut l.desktop_rect[1]), crt::ptr(&mut l.desktop_rect[2]), crt::ptr(&mut l.desktop_rect[3])]) == 4 {
+        } else if crt::scan(line, c"immersive_hud = %d", &[crt::ptr(&mut v)]) == 1 {
+            l.immersive_hud = (v != 0) as i32;
+        } else if crt::scan(line, c"ammo_offset = %d,%d,%d", &[crt::ptr(&mut l.ammo_offset[0]), crt::ptr(&mut l.ammo_offset[1]), crt::ptr(&mut l.ammo_offset[2])]) == 3 {
+            l.ammo_offset = l.ammo_offset.map(|v| v.clamp(-AMMO_OFFSET_MAX_MM, AMMO_OFFSET_MAX_MM));
+        } else if crt::scan(line, c"ammo_scale = %d", &[crt::ptr(&mut v)]) == 1 {
+            l.ammo_scale = v.clamp(AMMO_SCALE_RANGE.0, AMMO_SCALE_RANGE.1);
+        } else if crt::scan(line, c"wrist_head_cone = %d", &[crt::ptr(&mut v)]) == 1 {
+            l.wrist_head_cone = v.clamp(1, 90);
+        } else if crt::scan(line, c"wrist_cone = %d", &[crt::ptr(&mut v)]) == 1 {
+            l.wrist_cone = v.clamp(1, 90);
         } else if crt::scan(line, c"desktop_maximized = %d", &[crt::ptr(&mut v)]) == 1 {
             l.desktop_maximized = (v != 0) as i32;
         } else if crt::scan(line, c"desktop_fullscreen = %d", &[crt::ptr(&mut v)]) == 1 {
@@ -176,8 +258,16 @@ pub fn text(l: &Launcher) -> String {
     } else {
         String::new()
     };
+    let mut immersive = if l.immersive_hud != 0 { "immersive_hud=1\n".to_string() } else { String::new() };
+    if (l.wrist_cone, l.wrist_head_cone) != (WRIST_CONE_DEFAULT, WRIST_HEAD_CONE_DEFAULT) {
+        immersive += &format!("wrist_cone={}\nwrist_head_cone={}\n", l.wrist_cone, l.wrist_head_cone);
+    }
+    if l.ammo_offset != [0; 3] || l.ammo_scale != 100 {
+        let o = l.ammo_offset;
+        immersive += &format!("ammo_offset={},{},{}\nammo_scale={}\n", o[0], o[1], o[2], l.ammo_scale);
+    }
     format!(
-        "width={}\nheight={}\nhmd_type={}\ncustom_res={}\ndebug={}\nshow_launcher={}\nvr_enabled={}\nmonitor_output={}\nmenu_call={}\n{plane}{desktop}launcher_delay_ms={}\n",
+        "width={}\nheight={}\nhmd_type={}\ncustom_res={}\ndebug={}\nshow_launcher={}\nvr_enabled={}\nmonitor_output={}\nmenu_call={}\n{plane}{immersive}{desktop}launcher_delay_ms={}\n",
         l.width, l.height, l.hmd_type, l.custom_res, l.debug, l.show, l.vr_enabled, l.monitor_output, l.menu_call, l.delay_ms
     )
 }
@@ -264,6 +354,11 @@ unsafe fn read(g: &Globals) -> Launcher {
             desktop_rect: core::array::from_fn(|i| crate::desktop_window::RECT_SAVED[i].load(Ordering::Relaxed)),
             desktop_maximized: crate::desktop_window::MAXIMIZED.load(Ordering::Relaxed),
             desktop_fullscreen: crate::desktop_window::FULLSCREEN_SAVED.load(Ordering::Relaxed),
+            immersive_hud: IMMERSIVE_HUD.load(Ordering::Relaxed),
+            wrist_cone: WRIST_CONE.load(Ordering::Relaxed),
+            wrist_head_cone: WRIST_HEAD_CONE.load(Ordering::Relaxed),
+            ammo_offset: core::array::from_fn(|i| AMMO_OFFSET[i].load(Ordering::Relaxed)),
+            ammo_scale: AMMO_SCALE.load(Ordering::Relaxed),
         }
     }
 }
@@ -289,6 +384,13 @@ unsafe fn write(g: &Globals, l: &Launcher) {
     }
     crate::desktop_window::MAXIMIZED.store(l.desktop_maximized, Ordering::Relaxed);
     crate::desktop_window::FULLSCREEN_SAVED.store(l.desktop_fullscreen, Ordering::Relaxed);
+    IMMERSIVE_HUD.store(l.immersive_hud, Ordering::Relaxed);
+    WRIST_CONE.store(l.wrist_cone, Ordering::Relaxed);
+    WRIST_HEAD_CONE.store(l.wrist_head_cone, Ordering::Relaxed);
+    for (slot, v) in AMMO_OFFSET.iter().zip(l.ammo_offset) {
+        slot.store(v, Ordering::Relaxed);
+    }
+    AMMO_SCALE.store(l.ammo_scale, Ordering::Relaxed);
 }
 
 /// LoadLauncherConfig: the defaults, then the file's lines over them (a missing file leaves the defaults).
@@ -412,6 +514,20 @@ mod tests {
         let lines: Vec<std::ffi::CString> = written.lines().map(|s| std::ffi::CString::new(format!("{s}\n")).unwrap()).collect();
         let refs: Vec<&CStr> = lines.iter().map(|c| c.as_c_str()).collect();
         assert_eq!(parse(&refs), l);
+    }
+
+    #[test]
+    fn the_immersive_hud_switch_reads_and_writes() {
+        assert_eq!(parse(&[c"immersive_hud=1\n"]).immersive_hud, 1);
+        assert_eq!(parse(&[c"immersive_hud = 4\n"]).immersive_hud, 1);
+        assert!(text(&Launcher { immersive_hud: 1, ..DEFAULTS }).contains("menu_call=0\nimmersive_hud=1\nlauncher_delay_ms"));
+        assert!(!text(&DEFAULTS).contains("immersive_hud"));
+        let l = parse(&[c"wrist_cone=25\n", c"wrist_head_cone = 400\n"]);
+        assert_eq!((l.wrist_cone, l.wrist_head_cone), (25, 90));
+        assert!(text(&l).contains("wrist_cone=25\nwrist_head_cone=90\n") && !text(&DEFAULTS).contains("wrist_cone"));
+        let l = parse(&[c"ammo_offset = 20,-15,400\n", c"ammo_scale=10\n"]);
+        assert_eq!((l.ammo_offset, l.ammo_scale), ([20, -15, AMMO_OFFSET_MAX_MM], 25));
+        assert!(text(&l).contains("ammo_offset=20,-15,300\nammo_scale=25\n") && !text(&DEFAULTS).contains("ammo_"));
     }
 
     #[test]

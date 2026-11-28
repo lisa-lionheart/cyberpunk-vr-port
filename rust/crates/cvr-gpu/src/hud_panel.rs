@@ -96,6 +96,8 @@ pub struct SpriteView {
     pub height: f32,
     pub tint: [f32; 4],
     pub name: u64,
+    /// Drawn only inside this canvas rectangle (x, y, width, height), or everywhere with a zero width.
+    pub clip: [f32; 4],
 }
 /// A snapshot as the HUD natives hand it over.
 #[repr(C)]
@@ -114,6 +116,9 @@ pub struct SnapshotView {
     pub windshield_map: bool,
     pub windshield_split: f32,
     pub hud_rect: [f32; 4],
+    /// The minimap laid out for the immersive HUD's wrist glance (cvr-xr wrist_glance.rs): the canvas pixels the wrist panel's
+    /// reference width spans (the quest box, the gap and the map), 0 for any other layout.
+    pub wrist_width: f32,
 }
 struct Snapshot {
     width: u32,
@@ -127,6 +132,7 @@ struct Snapshot {
     windshield_map: bool,
     windshield_split: f32,
     hud_rect: [f32; 4],
+    wrist_width: f32,
 }
 // SAFETY: the leases are the C++ half's shared pointers, released once from any thread.
 unsafe impl Send for Snapshot {}
@@ -161,6 +167,9 @@ pub struct Frame {
     pub windshield_map: bool,
     pub windshield_split: f32,
     pub hud_rect: [f32; 4],
+    /// The minimap laid out for the immersive HUD's wrist glance (cvr-xr wrist_glance.rs): the canvas pixels the wrist panel's
+    /// reference width spans (the quest box, the gap and the map), 0 for any other layout.
+    pub wrist_width: f32,
 }
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Frame {}
@@ -600,6 +609,7 @@ pub unsafe extern "C" fn cvr_hud_panel_publish(view: *const SnapshotView, channe
             windshield_map: v.windshield_map,
             windshield_split: v.windshield_split,
             hud_rect: v.hud_rect,
+            wrist_width: v.wrist_width,
         })
     });
     let previous = {
@@ -810,7 +820,8 @@ pub unsafe extern "C" fn cvr_hud_panel_capture(
                 // transition and leaves the game's resource-state tracker intact.
                 let resource = ID3D12Resource::from_raw_borrowed(&sprite.resource);
                 ok &= resource.is_some_and(|src| {
-                    slot.blit.record_overlay(
+                    let c = sprite.clip;
+                    slot.blit.record_overlay_clipped(
                         &cmd,
                         src,
                         &raw,
@@ -823,6 +834,9 @@ pub unsafe extern "C" fn cvr_hud_panel_capture(
                         0,
                         0,
                         0.0,
+                        (c[2] > 0.0 && c[3] > 0.0).then(|| {
+                            [c[0].floor() as i32, c[1].floor() as i32, (c[0] + c[2]).ceil() as i32, (c[1] + c[3]).ceil() as i32]
+                        }),
                     )
                 });
             }
@@ -955,6 +969,7 @@ pub unsafe extern "C" fn cvr_hud_panel_capture(
             frame.hud_rect = source.hud_rect;
             frame.windshield_map = source.windshield_map;
             frame.windshield_split = source.windshield_split;
+            frame.wrist_width = source.wrist_width;
         }
         if ok {
             *latest = slot.frame.clone();
@@ -1011,6 +1026,9 @@ pub struct FrameView {
     pub windshield_map: bool,
     pub windshield_split: f32,
     pub hud_rect: [f32; 4],
+    /// The minimap laid out for the immersive HUD's wrist glance (cvr-xr wrist_glance.rs): the canvas pixels the wrist panel's
+    /// reference width spans (the quest box, the gap and the map), 0 for any other layout.
+    pub wrist_width: f32,
 }
 /// The channel's newest frame into `out` (the newest finished one with `completed_only`), held until frame_release;
 /// false (and `out` empty) without one.
@@ -1029,6 +1047,7 @@ pub fn latest_view(channel: u32, completed_only: bool, out: &mut FrameView) -> b
         windshield_map: false,
         windshield_split: 1.0,
         hud_rect: [0.0; 4],
+        wrist_width: 0.0,
     };
     let Some(frame) = latest(channel, completed_only) else {
         return false;
@@ -1049,6 +1068,7 @@ pub fn latest_view(channel: u32, completed_only: bool, out: &mut FrameView) -> b
     out.windshield_map = frame.windshield_map;
     out.windshield_split = frame.windshield_split;
     out.hud_rect = frame.hud_rect;
+    out.wrist_width = frame.wrist_width;
     // A handle of its own per call, as the C++ adapter's new std::shared_ptr was: the quad tells a frame its copy slot
     // still holds from one it was just given by the handle, so two holds of one frame must not compare equal.
     out.handle = Box::into_raw(Box::new(frame)) as *mut c_void;

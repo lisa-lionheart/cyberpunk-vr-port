@@ -51,6 +51,7 @@ pub mod head;
 /// The panels' yaw-follow lives in cvr-body (pure, so the test benches link it without the DLL).
 pub use cvr_body::hud;
 pub mod hud_natives;
+pub mod ammo_overlay;
 pub mod hud_quad;
 pub mod input;
 pub mod manager_init;
@@ -61,6 +62,7 @@ pub mod present;
 pub mod presented;
 pub mod submit_state;
 pub mod weapon;
+pub mod wrist_glance;
 pub mod runtime_info;
 pub mod runtime_queue;
 pub mod xr_trace;

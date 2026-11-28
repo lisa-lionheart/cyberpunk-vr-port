@@ -940,6 +940,21 @@ fn keep_crop_centered(
     crop.y = cy - crop.height * 0.5;
     crop
 }
+/// THE GAME'S OWN AMMO COUNTER (the immersive HUD's ammo hologram, mechanics::ammo_holo): whether its HUD window had
+/// anything visible the last time the HUD was walked, and when (ms since the first walk). The game shows it only once V
+/// has the hand implant, with a ranged weapon out and outside scenes -- the hologram follows it.
+static GAME_AMMO_SHOWN: AtomicBool = AtomicBool::new(true);
+static GAME_AMMO_AT_MS: AtomicU64 = AtomicU64::new(0);
+fn walk_clock_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1
+}
+/// The game would show its ammo counter now. True when the HUD has not been walked for a second (its panel off): the
+/// hologram is not held back by a reading that stopped.
+pub fn game_ammo_counter_shown() -> bool {
+    let at = GAME_AMMO_AT_MS.load(Relaxed);
+    at == 0 || walk_clock_ms().saturating_sub(at) > 1000 || GAME_AMMO_SHOWN.load(Relaxed)
+}
 /// cvr::hud::Sanitize.
 fn sanitize(mut s: ElementSettings) -> ElementSettings {
     s.x = if s.x.is_finite() {
@@ -1450,6 +1465,8 @@ struct Sprite {
     height: f32,
     tint: [f32; 4],
     name: u64,
+    /// Drawn only inside this canvas rectangle (x, y, width, height); a zero width: everywhere.
+    clip: [f32; 4],
 }
 impl Default for Sprite {
     fn default() -> Self {
@@ -1462,6 +1479,7 @@ impl Default for Sprite {
             height: 0.0,
             tint: [1.0; 4],
             name: 0,
+            clip: [0.0; 4],
         }
     }
 }
@@ -1485,6 +1503,8 @@ struct Snapshot {
     windshield_map: bool,
     windshield_split: f32,
     hud_rect: [f32; 4],
+    /// The minimap laid out for the wrist glance: the canvas pixels of the panel's reference width (0: another layout).
+    wrist_width: f32,
     loot_visible: bool,
     empty_content: bool,
     sprites: Vec<Sprite>,
@@ -1503,6 +1523,7 @@ fn publish(snapshot: &mut Snapshot, channel: u32) {
             height: s.height,
             tint: s.tint,
             name: s.name,
+            clip: s.clip,
         })
         .collect();
     let view = SnapshotView {
@@ -1518,6 +1539,7 @@ fn publish(snapshot: &mut Snapshot, channel: u32) {
         windshield_map: snapshot.windshield_map,
         windshield_split: snapshot.windshield_split,
         hud_rect: snapshot.hud_rect,
+        wrist_width: snapshot.wrist_width,
     };
     // SAFETY: the views and their leases, handed over once.
     unsafe { hud_panel::cvr_hud_panel_publish(&view, channel) };
@@ -1578,6 +1600,136 @@ fn geometry(
         child = parent;
     }
     false
+}
+
+/// THE PHONE ON THE WRIST (the immersive HUD's wrist panel): the phone's window is the whole HUD canvas (its root
+/// 3840 x 4146 design units), its pieces placed in it, so the panel draws only a piece of it -- the window's texture is
+/// its root drawn whole, so a widget's place in the root is its share of the texture (u0, v0, u1, v1):
+/// - in a call, the holocall's picture: the caller's name over the video (`holocall_holder`, 450 x 521; the video
+///   `holocallRenderTexture` 450 x 450), else the ringing call's card (`PhoneCall`, 1000 x 350, the avatar beside the
+///   name);
+/// - out of one, a message's card: what `phone_notifications_slot` holds (734 x 220).
+/// The phone's button (its icon and hang-up prompt, which the game moves beside the call) is not shown in a call.
+/// Measured at most every CROP_MS; each new shape of the window is logged (its size against the canvas, its visible
+/// widgets with their places in the root).
+const CROP_MS: u64 = 250;
+const CALL_PIECES: [&str; 3] = ["holocall_holder", "holocallRenderTexture", "PhoneCall"];
+const MESSAGE_SLOT: &str = "phone_notifications_slot";
+struct PhoneCrop {
+    key: u64,
+    at_ms: u64,
+    crop: Option<[f32; 4]>,
+    logged: Vec<u64>,
+}
+static PHONE_CROP: Mutex<PhoneCrop> = Mutex::new(PhoneCrop { key: 0, at_ms: 0, crop: None, logged: Vec::new() });
+/// The phone's button -- its icon, its hang-up prompt and its call counter -- which the game moves beside the call, over
+/// the call's top-left corner: hidden while a call is on the wrist, its opacity given back after.
+const PHONE_COUNTER: &str = "HotkeyMainFlex";
+struct Counter(Option<(Handle, f32)>);
+// SAFETY: touched on the game's main thread only (the HUD panel's update).
+unsafe impl Send for Counter {}
+static COUNTER: Mutex<Counter> = Mutex::new(Counter(None));
+/// Each update: the phone's button hidden while `in_call`, else given its opacity back (once).
+fn hide_counter(in_call: bool) {
+    let mut c = COUNTER.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((w, opacity)) = c.0.as_ref() {
+        if !w.is_null() {
+            // SAFETY: a widget held by the handle.
+            unsafe { set(w.instance as usize, WIDGET_OPACITY, if in_call { 0.0f32 } else { *opacity }) };
+        }
+        if !in_call {
+            c.0 = None;
+        }
+    }
+}
+fn note_counter(pieces: &[Piece]) {
+    let mut c = COUNTER.lock().unwrap_or_else(|p| p.into_inner());
+    if c.0.is_none() {
+        if let Some(p) = pieces.iter().find(|p| p.name == PHONE_COUNTER && !p.widget.is_null()) {
+            let opacity = widget_opacity(p.widget.instance as usize);
+            c.0 = Some((p.widget.clone(), opacity));
+        }
+    }
+}
+
+/// A visible widget's name, its parent's, and its rectangle in the root.
+struct Piece {
+    name: &'static str,
+    parent: &'static str,
+    rect: [f32; 4],
+    widget: Handle,
+}
+fn visible_tree(w: usize, handle: Handle, parent: &'static str, pos: [f32; 2], size: [f32; 2], depth: usize, pieces: &mut Vec<Piece>, lines: &mut Vec<String>) {
+    if w == 0 || depth > 12 || lines.len() >= 80 || !widget_visible(w) || !(widget_opacity(w) > 0.0) {
+        return;
+    }
+    // SAFETY: a live widget's name.
+    let name = CName(unsafe { at::<u64>(w, WIDGET_NAME) }).text();
+    let class = class_of(w).map_or("?", |c| c.class_name().text());
+    lines.push(format!("{:indent$}{name} ({class}) at ({:.0}, {:.0}) {:.0} x {:.0}", "", pos[0], pos[1], size[0], size[1], indent = depth * 2));
+    pieces.push(Piece { name, parent, rect: [pos[0], pos[1], size[0], size[1]], widget: handle });
+    if is_a(w, "inkCompoundWidget") {
+        // SAFETY: a live compound's children.
+        for c in unsafe { children(w) } {
+            if c[0] == 0 {
+                continue;
+            }
+            // SAFETY: the child's handle in the list.
+            let h = unsafe { handle_at(c.as_ptr() as usize, 0) };
+            let (p, sz) = (child_position(w, &h), child_size(w, &h));
+            // its render transform's translation too: the phone's button is moved beside the call by it
+            // SAFETY: a live child.
+            let t = unsafe { at::<[f32; 2]>(c[0], WIDGET_TRANSLATION) };
+            let t = if t[0].is_finite() && t[1].is_finite() { t } else { [0.0; 2] };
+            visible_tree(c[0], h, name, [pos[0] + p[0] + t[0], pos[1] + p[1] + t[1]], sz, depth + 1, pieces, lines);
+        }
+    }
+}
+/// The piece of the phone's window the wrist panel shows (u0, v0, u1, v1 of its texture), None for nothing; `in_call`
+/// a call rings or is answered, `rect` the window's slot on the HUD's canvas, `texture` its size, `canvas` the canvas's.
+fn phone_crop(name: u64, root: usize, in_call: bool, rect: Rect, texture: [f32; 2], canvas: [f32; 2]) -> Option<[f32; 4]> {
+    let mut c = PHONE_CROP.lock().unwrap_or_else(|p| p.into_inner());
+    let now = walk_clock_ms();
+    let key = name ^ in_call as u64;
+    if c.key == key && now.wrapping_sub(c.at_ms) < CROP_MS {
+        return c.crop;
+    }
+    c.key = key;
+    c.at_ms = now;
+    let root_size = widget_size(root);
+    let (mut pieces, mut lines) = (Vec::new(), Vec::new());
+    visible_tree(root, Handle::null(), "", [0.0; 2], root_size, 0, &mut pieces, &mut lines);
+    let sized = |p: &&Piece| p.rect[2] > 1.0 && p.rect[3] > 1.0;
+    let piece = if in_call {
+        CALL_PIECES.iter().find_map(|n| pieces.iter().filter(sized).find(|p| p.name == *n))
+    } else {
+        pieces.iter().filter(sized).find(|p| p.parent == MESSAGE_SLOT)
+    };
+    let share = |p: &Piece| {
+        let r = p.rect;
+        [
+            (r[0] / root_size[0]).clamp(0.0, 1.0),
+            (r[1] / root_size[1]).clamp(0.0, 1.0),
+            ((r[0] + r[2]) / root_size[0]).clamp(0.0, 1.0),
+            ((r[1] + r[3]) / root_size[1]).clamp(0.0, 1.0),
+        ]
+    };
+    let ok = root_size[0] > 1.0 && root_size[1] > 1.0;
+    c.crop = piece.filter(|_| ok).map(share);
+    if in_call {
+        note_counter(&pieces);
+    }
+    let shape = lines.iter().fold(key, |h, l| l.bytes().fold(h, |h, b| (h ^ b as u64).wrapping_mul(1099511628211)));
+    if in_call && !c.logged.contains(&shape) && c.logged.len() < 16 {
+        c.logged.push(shape);
+        let entry = if name == entry_hash(b"songbird_holocall") { "songbird_holocall" } else { "new_phone" };
+        log!(
+            "[wrist-call] {entry}: its slot {:.0} x {:.0} at ({:.0}, {:.0}) on the {:.0} x {:.0} HUD canvas, its texture {:.0} x {:.0}, its root {:.0} x {:.0}; shown: {} {:?}; visible widgets (with their translations):\n{}\n",
+            rect.width, rect.height, rect.x, rect.y, canvas[0], canvas[1], texture[0], texture[1], root_size[0], root_size[1],
+            piece.map_or("nothing", |p| p.name), c.crop, lines.join("\n")
+        );
+    }
+    c.crop
 }
 
 struct CallTimer(i64);
@@ -1724,8 +1876,17 @@ unsafe fn panel_update_untimed(root: Handle, mut loot_visible: bool) -> i32 {
         // DRIVING WITH THE MAP PROJECTED (over a car's hood or a bike's bars): the quest text goes with it, under the map.
         let mut cabin = cvr_body::vehicle_minimap::VehicleMinimapAnchor::default();
         let projected_map = cvr_rig::vrik::wheel_grab::cvr_anim_wheel_read_minimap_anchor(cvr_xr::tracking::origin_serial(), &mut cabin);
-        let (mut map_rect, mut quest_rect) = (Rect::default(), Rect::default());
-        let mut quest_sprite: Option<usize> = None;
+        // THE IMMERSIVE HUD'S WRIST GLANCE (cvr-xr wrist_glance.rs): out of a vehicle's projection, the map and the
+        // quest text share the map's canvas side by side, shown over the off hand's wrist and nowhere else.
+        let wrist_map = !projected_map && cvr_settings::launcher::immersive_hud();
+        let (mut map_rect, mut quest_rect, mut phone_rect, mut holo_rect) = (Rect::default(), Rect::default(), Rect::default(), Rect::default());
+        let (mut quest_sprite, mut phone_sprite, mut holo_sprite): (Option<usize>, Option<usize>, Option<usize>) = (None, None, None);
+        let in_call = wrist_map && cvr_xr::wrist_glance::held_open();
+        // the phone's button hidden through a call on the wrist, given back on every update after (whatever the phone
+        // shows then, or with the immersive HUD switched off)
+        hide_counter(in_call);
+        let (mut phone_piece, mut holo_piece): (Option<[f32; 4]>, Option<[f32; 4]>) = (None, None);
+        let (mut subs_sprite, mut subs_rect): (Option<usize>, Rect) = (None, Rect::default());
         {
             let _lock = SharedLock::new(hud + HUD_LAYER_LOCK);
             for e in entries(hud) {
@@ -1740,8 +1901,14 @@ unsafe fn panel_update_untimed(root: Handle, mut loot_visible: bool) -> i32 {
                     continue;
                 }
                 let name: u64 = at(e, ENTRY_NAME);
-                let quest_in_map = projected_map && name == entry_hash(b"quest_list");
-                let channel = if quest_in_map { VEHICLE_MINIMAP } else { entry_channel(name, sniper_nest) };
+                let quest_in_map = (projected_map || wrist_map) && name == entry_hash(b"quest_list");
+                // the phone too goes to the wrist (its calls and messages), never the HUD
+                let phone_in_map = wrist_map && name == entry_hash(b"new_phone");
+                // Songbird's holocall: the call's picture, like the phone's
+                let holo_in_map = wrist_map && name == entry_hash(b"songbird_holocall");
+                // in a call its subtitles (the call's words) go under it on the wrist
+                let subs_in_map = in_call && name == entry_hash(b"subtitles");
+                let channel = if quest_in_map || phone_in_map || holo_in_map || subs_in_map { VEHICLE_MINIMAP } else { entry_channel(name, sniper_nest) };
                 if channel == INTERACTION && g.interaction_panel == 0 {
                     continue;
                 }
@@ -1813,7 +1980,7 @@ unsafe fn panel_update_untimed(root: Handle, mut loot_visible: bool) -> i32 {
                         height: rect.height,
                     };
                     rect = apply_element(rect, settings[i], width as f32, height as f32);
-                    let opacity = if settings[i].visible != 0 {
+                    let opacity = if settings[i].visible != 0 && !cvr_settings::hud_layout::immersive_hidden(i) {
                         settings[i].opacity
                     } else {
                         0.0
@@ -1843,7 +2010,13 @@ unsafe fn panel_update_untimed(root: Handle, mut loot_visible: bool) -> i32 {
                 sprite.y = rect.y;
                 sprite.width = rect.width;
                 sprite.height = rect.height;
-                if quest_in_map {
+                if subs_in_map {
+                    subs_rect = rect;
+                } else if holo_in_map {
+                    holo_rect = rect;
+                } else if phone_in_map {
+                    phone_rect = rect; // placed with the map once known (below)
+                } else if quest_in_map {
                     quest_rect = rect; // placed under the map once both are known (below)
                 } else if channel == VEHICLE_MINIMAP {
                     // One texture, two placements: never a second minimap in Main. Its authored (or the user's)
@@ -1859,6 +2032,10 @@ unsafe fn panel_update_untimed(root: Handle, mut loot_visible: bool) -> i32 {
                     sprite.width = map.width as f32;
                     sprite.height = map.height as f32;
                 }
+                if name == entry_hash(b"ammo_counter") {
+                    GAME_AMMO_SHOWN.store(has_visible_content(at::<usize>(e, ENTRY_ROOT_WIDGET), 0), Relaxed);
+                    GAME_AMMO_AT_MS.store(walk_clock_ms(), Relaxed);
+                }
                 // A window with nothing visible contributes only zeros: keep its slot (masked), skip its draw.
                 let t_content = now_qpc();
                 let content = CyberpunkVR_HudSkipEmpty.load(Relaxed) == 0
@@ -1867,6 +2044,24 @@ unsafe fn panel_update_untimed(root: Handle, mut loot_visible: bool) -> i32 {
                 if content {
                     snapshots[group].sprites.push(sprite);
                     timing(7, 1);
+                    if phone_in_map {
+                        phone_sprite = Some(snapshots[group].sprites.len() - 1);
+                    }
+                    if holo_in_map {
+                        holo_sprite = Some(snapshots[group].sprites.len() - 1);
+                    }
+                    if subs_in_map {
+                        subs_sprite = Some(snapshots[group].sprites.len() - 1);
+                    }
+                    if phone_in_map || holo_in_map {
+                        let texture = [at::<u32>(slot_texture, TEXTURE_WIDTH) as f32, at::<u32>(slot_texture, TEXTURE_HEIGHT) as f32];
+                        let piece = phone_crop(name, at::<usize>(e, ENTRY_ROOT_WIDGET), in_call, rect, texture, [width as f32, height as f32]);
+                        if holo_in_map {
+                            holo_piece = piece;
+                        } else {
+                            phone_piece = piece;
+                        }
+                    }
                     if quest_in_map {
                         quest_sprite = Some(snapshots[group].sprites.len() - 1);
                     }
@@ -1888,6 +2083,11 @@ unsafe fn panel_update_untimed(root: Handle, mut loot_visible: bool) -> i32 {
             const BAND: f32 = 0.5;
             let map = &mut snapshots[VEHICLE_MINIMAP as usize];
             let quest = quest_sprite.filter(|&q| q < map.sprites.len());
+            let phone = phone_sprite.filter(|&q| q < map.sprites.len());
+            let holo = holo_sprite.filter(|&q| q < map.sprites.len());
+            let subs = subs_sprite.filter(|&q| q < map.sprites.len());
+            // sprites with no place this frame, taken out last (highest first, the others' indices kept till then)
+            let mut drop: Vec<usize> = Vec::new();
             if projected_map && map.width != 0 && map.height != 0 && map.windshield_map && map_rect.width > 1.0 && map_rect.height > 1.0 {
                 let place = cvr_body::vehicle_minimap::minimap_placement_for(cabin.bike);
                 let (map_w, map_h) = (map.width as f32, map.height as f32);
@@ -1907,11 +2107,136 @@ unsafe fn panel_update_untimed(root: Handle, mut loot_visible: bool) -> i32 {
                         text.width = w;
                         text.height = h * (place.width / map_w) / (place.height / map_h);
                     } else {
-                        map.sprites.remove(q);
+                        drop.push(q);
                     }
                 }
-            } else if let Some(q) = quest {
-                map.sprites.remove(q); // no map to hang under this frame
+            } else if wrist_map && map.width != 0 && map.height != 0 && map_rect.width > 1.0 && map_rect.height > 1.0 {
+                // THE WRIST'S LAYOUT: the quest text in a box on the left, top-aligned, at its size against the map's
+                // on the HUD (narrowed to the box when wider), a gap, the map on the right. DURING A CALL (ringing or
+                // answered: cvr-ffi mechanics/wrist_call.rs) the call's picture -- Songbird's holocall, else the phone
+                // with the caller's video -- takes the map's place, cropped to its video (call_crop) and fitted into
+                // the map's square, and the map is not drawn. The phone, while it shows anything and is not the call's
+                // picture, goes under them at the left, PHONE times its size against the map's (no wider than the
+                // canvas). The quest box, the gap and the map are the panel's reference width (wrist_width): the quad
+                // keeps that at its size, grows with what is bigger, keeps the canvas's aspect and stands on its
+                // bottom edge over the wrist (hud_quad.rs).
+                const BOX: f32 = 1.25;
+                const WRIST_GAP: f32 = 0.08;
+                const PHONE: f32 = 2.0;
+                let (map_w, map_h) = (map.width as f32, map.height as f32);
+                let scale = map_w / map_rect.width;
+                let (box_w, gap) = ((map_w * BOX).round(), (map_w * WRIST_GAP).round());
+                let call = if in_call {
+                    match (holo, phone) {
+                        (Some(h), _) if holo_rect.width > 1.0 && holo_rect.height > 1.0 && holo_piece.is_some() => {
+                            holo_piece.map(|c| (h, holo_rect, c))
+                        }
+                        (_, Some(p)) if phone_rect.width > 1.0 && phone_rect.height > 1.0 && phone_piece.is_some() => {
+                            phone_piece.map(|c| (p, phone_rect, c))
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                let call_sprite = call.map(|(c, _, _)| c);
+                // the row: the quest box, the gap, the map or the call
+                let (right_w, row_h) = (map_w, map_h);
+                if let Some((c, rect, crop)) = call {
+                    // the piece fitted into the map's square, centred
+                    let (cw, ch) = (rect.width * (crop[2] - crop[0]), rect.height * (crop[3] - crop[1]));
+                    let k = (map_w / cw).min(map_h / ch);
+                    let (x0, y0) = (box_w + gap + (map_w - cw * k) * 0.5, (map_h - ch * k) * 0.5);
+                    // only the piece: the rest of the window clipped away
+                    let shown = crop;
+                    let sprite = &mut map.sprites[c];
+                    sprite.x = x0 - crop[0] * rect.width * k;
+                    sprite.y = y0 - crop[1] * rect.height * k;
+                    sprite.width = rect.width * k;
+                    sprite.height = rect.height * k;
+                    let to_x = |u: f32| sprite.x + u * sprite.width;
+                    let to_y = |v: f32| sprite.y + v * sprite.height;
+                    sprite.clip = [to_x(shown[0]), to_y(shown[1]), to_x(shown[2]) - to_x(shown[0]), to_y(shown[3]) - to_y(shown[1])];
+                }
+                let canvas_w = box_w + gap + right_w;
+                // UNDER THE ROW, A BAND OF A FIXED HEIGHT (BAND of the map's) whether or not anything is in it, so the
+                // panel keeps its size: out of a call a message's card (cropped from the phone's whole-screen window),
+                // in a call its subtitles, each narrowed and lowered to fit it.
+                const BAND: f32 = 0.5;
+                let band_y = row_h + gap;
+                let band_h = (map_h * BAND).round();
+                let height = band_y + band_h;
+                // (out of a call: a message's card, cropped from the phone's whole-screen window)
+                let message = if in_call { None } else { phone_piece };
+                let phone_under = phone.filter(|&p| Some(p) != call_sprite && message.is_some() && phone_rect.width > 1.0 && phone_rect.height > 1.0);
+                if let (Some(p), Some(crop)) = (phone_under, message) {
+                    let (cw, ch) = (phone_rect.width * (crop[2] - crop[0]), phone_rect.height * (crop[3] - crop[1]));
+                    let k = (scale * PHONE).min(canvas_w / cw).min(band_h / ch);
+                    let (w, h) = (cw * k, ch * k);
+                    let y0 = band_y;
+                    let sprite = &mut map.sprites[p];
+                    sprite.x = -crop[0] * phone_rect.width * k;
+                    sprite.y = y0 - crop[1] * phone_rect.height * k;
+                    sprite.width = phone_rect.width * k;
+                    sprite.height = phone_rect.height * k;
+                    sprite.clip = [0.0, y0, w, h];
+                }
+                // in a call, its subtitles in the band, centred, at their size against the map's
+                if let (Some(t), true) = (subs, subs_rect.width > 1.0 && subs_rect.height > 1.0) {
+                    let k = scale.min(canvas_w / subs_rect.width).min(band_h / subs_rect.height);
+                    let (w, h) = (subs_rect.width * k, subs_rect.height * k);
+                    let sprite = &mut map.sprites[t];
+                    sprite.x = (canvas_w - w) * 0.5;
+                    sprite.y = band_y;
+                    sprite.width = w;
+                    sprite.height = h;
+                }
+                // what has no place this frame: the phone and the holocall other than the call's picture and the
+                // phone under the row; the map during a call
+                for i in [phone, holo].into_iter().flatten() {
+                    if Some(i) != call_sprite && Some(i) != phone_under {
+                        drop.push(i);
+                    }
+                }
+                map.width = canvas_w as u32;
+                map.height = height as u32;
+                map.wrist_width = box_w + gap + map_w;
+                for (i, sprite) in map.sprites.iter_mut().enumerate() {
+                    if Some(i) == phone || Some(i) == holo || Some(i) == quest || Some(i) == subs {
+                        continue;
+                    }
+                    sprite.x += box_w + gap;
+                }
+                if call.is_some() {
+                    drop.extend((0..map.sprites.len()).filter(|&i| Some(i) != quest && Some(i) != phone && Some(i) != holo && Some(i) != subs));
+                }
+                if let Some(q) = quest {
+                    if quest_rect.width > 1.0 && quest_rect.height > 1.0 {
+                        let (mut w, mut h) = (quest_rect.width * scale, quest_rect.height * scale);
+                        if w > box_w {
+                            h *= box_w / w;
+                            w = box_w;
+                        }
+                        let text = &mut map.sprites[q];
+                        text.x = 0.0;
+                        text.y = 0.0;
+                        text.width = w;
+                        text.height = h;
+                    } else {
+                        drop.push(q);
+                    }
+                }
+            } else {
+                // no map to hang them by this frame
+                drop.extend(quest);
+                drop.extend(phone);
+                drop.extend(holo);
+                drop.extend(subs);
+            }
+            drop.sort_unstable();
+            drop.dedup();
+            for i in drop.into_iter().rev() {
+                map.sprites.remove(i);
             }
         }
         let t_tail = now_qpc();

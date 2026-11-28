@@ -71,6 +71,8 @@ pub mod anim_dumps;
 // The player's flags for the camera from RTTI (formerly src/Camera/PlayerCameraState.cpp).
 #[cfg(all(feature = "plugin", feature = "vrik"))]
 pub mod player_camera_state;
+/// The ammo hologram's layout and placement (mechanics::ammo_holo), testable without the game.
+pub mod ammo_holo_layout;
 // The HUD panel's natives and hooks (formerly src/Natives/HudPanel.cpp).
 #[cfg(all(feature = "plugin", feature = "vrik"))]
 pub mod hud_natives;

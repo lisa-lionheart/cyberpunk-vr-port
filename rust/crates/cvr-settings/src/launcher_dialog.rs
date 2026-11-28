@@ -231,6 +231,7 @@ static INTERFACE_ON: Ui<bool> = Ui::new(true);
 static PHYSICS_ON: Ui<bool> = Ui::new(true);
 static VR_ON: Ui<bool> = Ui::new(true);
 static PLANE_ON: Ui<bool> = Ui::new(false);
+static IMMERSIVE_ON: Ui<bool> = Ui::new(false);
 static RC_FEATURES: Ui<RECT> = Ui::new(NO_RECT);
 /// The pick the controls show.
 static RES_W: Ui<i32> = Ui::new(0);
@@ -276,6 +277,7 @@ const ID_CHECK_VR: i32 = 115;
 const ID_CHECK_PLANE: i32 = 116;
 const ID_COMBO_MONITOR: i32 = 117;
 const ID_COMBO_MENU_CALL: i32 = 118;
+const ID_CHECK_IMMERSIVE: i32 = 119;
 
 /// The on / off switches' own check state (an owner-drawn button keeps none).
 fn switch_state(id: i32) -> Option<&'static Ui<bool>> {
@@ -286,6 +288,7 @@ fn switch_state(id: i32) -> Option<&'static Ui<bool>> {
         ID_CHECK_PHYSICS => Some(&PHYSICS_ON),
         ID_CHECK_VR => Some(&VR_ON),
         ID_CHECK_PLANE => Some(&PLANE_ON),
+        ID_CHECK_IMMERSIVE => Some(&IMMERSIVE_ON),
         _ => None,
     }
 }
@@ -1797,6 +1800,8 @@ unsafe fn start_game(hwnd: HWND) {
                 crate::launcher::MENU_CALL.store(crate::launcher::parse_menu_call(call), Ordering::Relaxed);
             }
         }
+        // saved with the launcher's file by set_modes
+        crate::launcher::IMMERSIVE_HUD.store(IMMERSIVE_ON.get() as i32, Ordering::Relaxed);
         (rt.set_modes)(VR_ON.get() as i32, PLANE_ON.get() as i32);
         if !VR_ON.get() {
             RESTORE_GAME_FOCUS.set(GetForegroundWindow() == hwnd);
@@ -1976,6 +1981,7 @@ unsafe fn create(hwnd: HWND) {
         PHYSICS_ON.set((rt.hand_physics)() != 0);
         VR_ON.set((rt.vr_enabled)() != 0);
         PLANE_ON.set((rt.weapon_plane)() != 0);
+        IMMERSIVE_ON.set(crate::launcher::immersive_hud());
         let feature = |id: i32, label: &str, fy: i32| {
             make_button(hwnd, id, label, RECT { left: feature_left, top: fy, right: feature_right, bottom: fy + px(48) })
         };
@@ -1988,6 +1994,8 @@ unsafe fn create(hwnd: HWND) {
         H_PHYSICS.set(feature(ID_CHECK_PHYSICS, "Hand physics", fy));
         fy += px(58);
         feature(ID_CHECK_PLANE, "Weapon plane", fy);
+        fy += px(58);
+        feature(ID_CHECK_IMMERSIVE, "Immersive HUD", fy);
         fy += px(64);
         RC_LABEL_MONITOR.set(RECT { left: feature_left, top: fy, right: feature_right, bottom: fy + px(18) });
         H_MONITOR.set(make_combo(hwnd, ID_COMBO_MONITOR, feature_left, fy + px(26), feature_right - feature_left));
@@ -2081,6 +2089,7 @@ unsafe extern "system" fn launcher_wnd_proc(
                         ID_CHECK_DEBUG => draw_switch(d, on(&DEBUG_ON), "Debug mode", "Probes and a verbose log. Slower; for bug reports."),
                         ID_CHECK_VR => draw_switch(d, on(&VR_ON), "Launch in VR", "Turn off for the desktop game."),
                         ID_CHECK_PLANE => draw_switch(d, on(&PLANE_ON), "Weapon plane", "Draw equipped weapons in a separate plane."),
+                        ID_CHECK_IMMERSIVE => draw_switch(d, on(&IMMERSIVE_ON), "Immersive HUD", "Ammo on the gun; no HUD ammo, slots or hints."),
                         ID_CHECK_LOBBY => draw_switch(d, on(&LOBBY_ON), "VR Lobby", "The main menu in its own VR world."),
                         ID_CHECK_INTERFACE => draw_switch(d, on(&INTERFACE_ON), "VR Interface", "SAO menu, shops and storage in VR."),
                         ID_CHECK_PHYSICS => draw_switch(d, on(&PHYSICS_ON), "Hand physics", "Collisions, object/NPC grabs and climbing."),
@@ -2177,7 +2186,7 @@ unsafe fn command(hwnd: HWND, notif: u32, id: i32, lparam: LPARAM) {
         }
         if (id == ID_BUTTON_RES_DOWN || id == ID_BUTTON_RES_UP) && notif == BN_CLICKED {
             step_pick(if id == ID_BUTTON_RES_UP { 1 } else { -1 });
-        } else if (id == ID_CHECK_VR || id == ID_CHECK_PLANE) && notif == BN_CLICKED {
+        } else if (id == ID_CHECK_VR || id == ID_CHECK_PLANE || id == ID_CHECK_IMMERSIVE) && notif == BN_CLICKED {
             if let Some(state) = switch_state(id) {
                 state.set(!state.get());
             }

@@ -77,6 +77,7 @@ fn shutdown() {
         cvr_xr_depth_poll();
         cvr_xr_framegen_overlay_shutdown(overlay, true);
         cvr_vrui_panel_shutdown(panel);
+        cvr_xr::ammo_overlay::shutdown();
         cvr_gpu_hw_telemetry_stop();
         for quad in quads {
             cvr_xr_hud_quad_shutdown(quad);

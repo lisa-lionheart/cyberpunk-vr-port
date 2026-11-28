@@ -576,6 +576,26 @@ pub extern "C" fn cvr_menu_surface_written(list: *mut c_void, resource: *mut c_v
 pub extern "C" fn cvr_menu_surface_waiting() -> bool {
     OBSERVING.load(Ordering::Relaxed)
 }
+/// The D3D12 resource behind one of the port's screens' dedicated textures (an extra reference), None before it has
+/// one: for a screen shown as an OpenXR layer instead of its world mesh (cvr-xr ammo_overlay). At rest the native ink
+/// target is in COMMON (it decays after each execution), so a reader samples it through implicit promotion.
+pub fn surface_resource(component: usize) -> Option<ID3D12Resource> {
+    if !INSTALLED.load(Ordering::SeqCst) || component == 0 {
+        return None;
+    }
+    with_state(|state| {
+        let r = state.surfaces.get(&component)?.clone();
+        let s = surface(&r);
+        if s.component.lock().instance as usize != component {
+            return None;
+        }
+        // SAFETY: the surface's texture, alive while its component is.
+        if !unsafe { find_resource(s) } {
+            return None;
+        }
+        s.resource.clone()
+    })
+}
 /// cvr::menu_surface::SurfaceTexture: the dedicated texture of one of the port's screens, null before it has one.
 #[no_mangle]
 pub extern "C" fn cvr_menu_surface_texture(component: *mut c_void) -> *mut c_void {

@@ -1046,6 +1046,12 @@ fn note_class(controller: usize, outcome: &str) {
         cvr_host::vlog!("[world-markers] a {} marker: {outcome}\n", class.text());
     }
 }
+/// THE IMMERSIVE HUD: a quest's markers in the world only while V glances at the wrist (cvr-xr wrist_glance.rs).
+fn quest_hidden(controller: usize) -> bool {
+    cvr_settings::launcher::immersive_hud()
+        && !cvr_xr::wrist_glance::active()
+        && class_of(controller).is_some_and(|c| c.class_name() == CName::hashed("QuestMappinController"))
+}
 fn collect_mappin(controller: usize, position: *const f32) {
     if !enabled() {
         return;
@@ -1177,7 +1183,7 @@ fn collect_mappin(controller: usize, position: *const f32) {
             Some(&source),
             cache_pivot,
             presentation,
-            behind,
+            behind || quest_hidden(controller),
         );
         trace_mappin(
             controller,

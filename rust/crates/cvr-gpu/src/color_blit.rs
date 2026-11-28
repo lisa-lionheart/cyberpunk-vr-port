@@ -1174,6 +1174,26 @@ impl Blit {
         blur_axis: i32,
         black_point: f32,
     ) -> bool {
+        self.record_overlay_clipped(list, src, dst, mode, pixel_exact, offset, size, tint, source_mip, target_mip, blur_axis, black_point, None)
+    }
+    /// record_overlay drawing only inside `clip` (left, top, right, bottom in the target's pixels; None: all of it).
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_overlay_clipped(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        src: &ID3D12Resource,
+        dst: &ID3D12Resource,
+        mode: i32,
+        pixel_exact: bool,
+        offset: [f32; 2],
+        size: [f32; 2],
+        tint: Option<[f32; 4]>,
+        source_mip: u32,
+        target_mip: u32,
+        blur_axis: i32,
+        black_point: f32,
+        clip: Option<[i32; 4]>,
+    ) -> bool {
         let mut s = self.lock();
         let Some(st) = s.as_mut() else { return false };
         let pso = match mode {
@@ -1214,11 +1234,10 @@ impl Blit {
                 }
             };
             let dd = dst.GetDesc();
-            let scissor = RECT {
-                left: 0,
-                top: 0,
-                right: mip_extent(dd.Width, target_mip) as i32,
-                bottom: mip_extent(dd.Height as u64, target_mip) as i32,
+            let (tw, th) = (mip_extent(dd.Width, target_mip) as i32, mip_extent(dd.Height as u64, target_mip) as i32);
+            let scissor = match clip {
+                Some([l, t, r, b]) => RECT { left: l.clamp(0, tw), top: t.clamp(0, th), right: r.clamp(0, tw), bottom: b.clamp(0, th) },
+                None => RECT { left: 0, top: 0, right: tw, bottom: th },
             };
             list.RSSetViewports(&[vp]);
             list.RSSetScissorRects(&[scissor]);

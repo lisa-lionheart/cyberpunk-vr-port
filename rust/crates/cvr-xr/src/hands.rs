@@ -270,6 +270,7 @@ pub unsafe extern "C" fn cvr_xr_locate_hands(f: *const HandsFrame, out: *const H
             let motion = &mut *o.motion.add(i);
             hand.valid = false;
             let mut pose_valid = false;
+            let mut located: Option<Pose> = None;
             if state.is_active.into_raw() != 0 {
                 let mut loc: xr::SpaceLocation = core::mem::zeroed();
                 loc.ty = xr::StructureType::SPACE_LOCATION;
@@ -299,6 +300,7 @@ pub unsafe extern "C" fn cvr_xr_locate_hands(f: *const HandsFrame, out: *const H
                     hand.ori = [rel_ori.x, rel_ori.y, rel_ori.z, rel_ori.w];
                     hand.valid = true;
                     pose_valid = true;
+                    located = Some(pose);
                     if i == 0 && !o.scanner_hand.is_null() {
                         // The scanner's geometry: the raw head and the physical left grip at this same instant.
                         let r = &f.raw_head;
@@ -314,6 +316,10 @@ pub unsafe extern "C" fn cvr_xr_locate_hands(f: *const HandsFrame, out: *const H
             if !pose_valid {
                 motion.valid = false;
                 motion.prev_time = 0;
+            }
+            if i == crate::wrist_glance::off_hand() {
+                // the immersive HUD's wrist glance: the raw grip and head, both in the tracking space at this instant
+                crate::wrist_glance::update(i, located.as_ref(), &f.raw_head, f.time);
             }
             *o.pose_valid.add(i) = pose_valid;
             if !f.gameplay_active {

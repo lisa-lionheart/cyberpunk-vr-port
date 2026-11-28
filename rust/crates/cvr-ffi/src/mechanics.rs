@@ -74,6 +74,8 @@ const OWNED: i32 = SMOKING
     | LOBBY
     | MENU;
 
+mod ammo_holo;
+mod wrist_call;
 mod ball;
 mod belt;
 mod belt_flight;
@@ -532,6 +534,9 @@ fn update_frame() -> bool {
         world_markers::coop_markers_tick();
         force_fpp::tick(dt);
         weapon::tick(dt);
+        // the immersive HUD's ammo on the gun, off the weapon frame's muzzle
+        ammo_holo::tick(dt);
+        wrist_call::tick(dt);
         weapon_combat::tick(dt);
         holster::tick(dt);
         belt::tick(dt);
@@ -685,6 +690,8 @@ pub unsafe extern "C" fn exit(_app: *mut GameApplication) -> bool {
         hands_only::shutdown();
         hand_collision::shutdown();
         weapon::shutdown();
+        ammo_holo::shutdown();
+        wrist_call::shutdown();
         holster::shutdown();
         belt::shutdown();
         reload::shutdown();

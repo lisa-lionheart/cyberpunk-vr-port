@@ -83,6 +83,17 @@ pub extern "C" fn cvr_vrui_panel_attach(runtime: *const PanelRuntime) {
     RUNTIME.store(runtime as *mut PanelRuntime, Release);
 }
 
+/// `f` under the image submission mutex (the XR image submissions' ExecuteCommandLists): for the other quad layers
+/// that copy into a swapchain of their own (ammo_overlay.rs).
+pub(crate) fn with_submission_lock<R>(f: impl FnOnce() -> R) -> R {
+    // SAFETY: the attached table, alive for the process.
+    let rt = unsafe { &*RUNTIME.load(Acquire) };
+    (rt.submission_lock)();
+    let r = f();
+    (rt.submission_unlock)();
+    r
+}
+
 // ---- the canvases ------------------------------------------------------------------------------------------------
 
 /// One canvas: the render target the VR menu is drawn into, its view, and the fence value of its last draw.

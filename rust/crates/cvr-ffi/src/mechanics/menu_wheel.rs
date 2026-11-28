@@ -37,6 +37,10 @@ const R_CELLS: f64 = 335.0;
 const R_CELL: f64 = 76.0;
 const R_ARC: f64 = 625.0;
 const R_CHOICE: f64 = 64.0;
+/// The immersive HUD's button prompt straight under the grenade and consumable cells (below the count badge): its centre
+/// this far under the cell's centre, its "+" on the cell's centre line.
+const PROMPT_BELOW: f64 = R_CELL + 42.0;
+const PROMPT_GLYPH: f64 = 46.0;
 const ARC_STEP: f64 = 17.0;
 const MAX_CHOICES: usize = 9;
 const ARC_KEEP: f64 = 0.35;
@@ -765,6 +769,16 @@ fn badge(parent: &Handle, cx: f64, cy: f64, value: f64) {
     k::round_edge(parent, cx - w / 2.0, cy - h / 2.0, w, h, k::CYAN, 0.85, Some(12.0));
     k::text(parent, cx - w / 2.0, cy - h / 2.0, w, h, &s, 24.0, k::WHITE, "center", false);
 }
+/// A cell's button chord (super::hud_hints::wheel_prompt) centred on (cx, cy) -- [modifier] + [button], the "+" on cx --
+/// in the cell's own content (ink canvases do not clip).
+fn prompt(parent: &Handle, cx: f64, cy: f64, gadget: bool, opacity: f64) {
+    let [(a1, p1), (a2, p2)] = super::hud_hints::wheel_prompt(gadget);
+    let (g, plus) = (PROMPT_GLYPH, 26.0);
+    let x = cx - (2.0 * g + plus) / 2.0;
+    k::image(parent, x, cy - g / 2.0, g, g, a1, &p1, Some(k::CYAN), opacity);
+    k::text(parent, x + g, cy - g / 2.0, plus, g, "+", 30.0, k::CYAN, "center", false);
+    k::image(parent, x + g + plus, cy - g / 2.0, g, g, a2, &p2, Some(k::CYAN), opacity);
+}
 fn attachments(item: &Item) -> Vec<bool> {
     let Some(d) = item.data.as_ref() else { return Vec::new() };
     let Some(arr) = rt::static_call("InventoryItemData", "GetAttachments", &[A::P(ptr(d))]) else { return Vec::new() };
@@ -917,6 +931,10 @@ fn fill_cells(w: &mut Wheel) {
             if it.quantity > 0.0 {
                 badge(&content, x, y + R_CELL - 6.0, it.quantity);
             }
+        }
+        // The immersive HUD hides the HUD's quick slots: the buttons that use the grenade and the consumable show here.
+        if let (Kind::Misc(hk), true) = (s.kind, cvr_settings::launcher::immersive_hud()) {
+            prompt(&content, x, y + PROMPT_BELOW, hk == "RB", if e.item.is_some() && !e.blocked { 1.0 } else { 0.4 });
         }
         if e.active {
             k::image(&content, cell.mark.0 - 8.0, cell.mark.1 - 8.0, 16.0, 16.0, k::ATLAS_PHONE, "circle", Some(k::YELLOW), 1.0);

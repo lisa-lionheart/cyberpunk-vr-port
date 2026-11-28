@@ -147,7 +147,15 @@ fn player() -> Handle {
     unsafe { crate::anim_lookup::get_player(&mut p) };
     p
 }
-fn active_weapon(p: &Handle) -> Handle {
+/// The weapon is a melee one (blades, blunt weapons, the fists, the arm cyberware): the game's own predicate on its item.
+/// True when it cannot be asked, so nothing meant for guns appears on one by mistake.
+pub(super) fn is_melee(wpn: &Handle) -> bool {
+    m::<[u64; 2]>(wpn, "GetItemID", &[])
+        .ok()
+        .and_then(|i| stat_static::<bool>("WeaponObject", "IsMelee", &[Value::Ptr(i.as_ptr().cast())]).ok())
+        .unwrap_or(true)
+}
+pub(super) fn active_weapon(p: &Handle) -> Handle {
     static_handle("ScriptedPuppet", "GetActiveWeapon", &[Value::Handle(p)])
 }
 fn entity_hash(o: &Handle) -> Option<u64> {
@@ -490,6 +498,14 @@ pub(super) fn muzzle_words_position(words: &[u32; 8]) -> [f32; 3] {
     } else {
         [0, 1, 2].map(|i| words[i] as i32 as f32 / 131072.0)
     }
+}
+/// The gun's world rotation (x, y, z, w; the barrel's forward is +Y -- GetWorldForward -- its right +X, its up +Z): the
+/// weapon entity's own, as the hand collision measures the gun in the hand by (hand_collision weapon_body). Not the
+/// muzzle slot's rotation, which follows the hand rather than the barrel. None when it cannot be read.
+pub(super) fn weapon_rotation(wpn: &Handle) -> Option<[f64; 4]> {
+    let q = m::<[f32; 4]>(wpn, "GetWorldOrientation", &[]).ok()?.map(f64::from);
+    let len = q.iter().map(|v| v * v).sum::<f64>().sqrt();
+    (q.iter().all(|v| v.is_finite()) && (len - 1.0).abs() < 0.05).then(|| q.map(|v| v / len))
 }
 fn update_muzzle(s: &mut State, wpn: &Handle) {
     // SAFETY: the weapon, held.

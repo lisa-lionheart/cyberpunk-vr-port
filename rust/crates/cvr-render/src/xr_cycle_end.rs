@@ -170,7 +170,8 @@ unsafe fn cycle_end(c: &CycleEndIn, fence: *mut c_void, depth: &crate::depth_lay
         layer_proj.ty = xr::StructureType::COMPOSITION_LAYER_PROJECTION;
         let mut layer_quad: xr::CompositionLayerQuad = core::mem::zeroed();
         layer_quad.ty = xr::StructureType::COMPOSITION_LAYER_QUAD;
-        const LAYERS: usize = 1 + 2 * 6 + 3;
+        // the picture, the HUD's quads, the metrics, the settings panel and its ray, the ammo hologram
+        const LAYERS: usize = 1 + 2 * 6 + 3 + 1;
         let mut layers: [*const xr::CompositionLayerBaseHeader; LAYERS] =
             [core::ptr::null(); LAYERS];
 
@@ -238,6 +239,27 @@ unsafe fn cycle_end(c: &CycleEndIn, fence: *mut c_void, depth: &crate::depth_lay
         );
         let hud_layer = hud.main;
         let hud_head = hud.head;
+        // THE AMMO HOLOGRAM (cvr_xr::ammo_overlay): over the picture, placed off the head pose it was rendered from --
+        // the eyes' poses' midpoint, the first eye's orientation. Not over a menu's flat picture.
+        if !c.menu_rect_active && c.view_count > 0 {
+            use windows::core::Interface as _;
+            let mut head = views[0].pose;
+            if c.view_count > 1 {
+                let (a, b) = (views[0].pose.position, views[1].pose.position);
+                head.position = xr::Vector3f { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5, z: (a.z + b.z) * 0.5 };
+            }
+            let ammo = cvr_xr::ammo_overlay::prepare(
+                xr::Session::from_raw(c.session),
+                xr::Space::from_raw(c.local_space),
+                windows::Win32::Graphics::Direct3D12::ID3D12Device::from_raw_borrowed(&c.device),
+                windows::Win32::Graphics::Direct3D12::ID3D12CommandQueue::from_raw_borrowed(&c.queue),
+                &head,
+            );
+            if !ammo.is_null() {
+                layers[end_info.layer_count as usize] = ammo;
+                end_info.layer_count += 1;
+            }
+        }
         // One picture without a menu (MaskNative): the panels are off but the game shows its HUD, so their slots must
         // not stay masked as for a menu.
         if c.menu_rect_active && GetMenuRectMode() == 0 && GetMenuMode() == 0 {

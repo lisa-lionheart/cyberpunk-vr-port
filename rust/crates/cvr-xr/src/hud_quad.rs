@@ -306,6 +306,8 @@ pub struct Quad {
     blank: Option<ID3D12Resource>,
     published_windshield_map: bool,
     published_windshield_split: f32,
+    /// The canvas is the wrist glance's layout (the quest text beside the map).
+    published_wrist_width: f32,
     published_hud_rect: [f32; 4],
     acquired_index: u32,
     acquired: bool,
@@ -385,6 +387,7 @@ impl Quad {
             blank: None,
             published_windshield_map: false,
             published_windshield_split: 1.0,
+            published_wrist_width: 0.0,
             published_hud_rect: [0.0; 4],
             acquired_index: 0,
             acquired: false,
@@ -713,6 +716,7 @@ impl Quad {
             self.published_hud_rect = frame.hud_rect;
             self.published_windshield_map = frame.windshield_map;
             self.published_windshield_split = frame.windshield_split;
+            self.published_wrist_width = frame.wrist_width;
             true
         }
     }
@@ -774,6 +778,7 @@ impl Quad {
                 windshield_map: false,
                 windshield_split: 1.0,
                 hud_rect: [0.0; 4],
+                wrist_width: 0.0,
             };
             let have = cvr_gpu::hud_panel::latest_view(channel, completed_source, &mut view);
             let release_view = |v: &FrameView| {
@@ -1016,7 +1021,18 @@ impl Quad {
             unsafe { l.as_ref() }.filter(|h| h.ty == xr::StructureType::COMPOSITION_LAYER_QUAD).map(|_| unsafe { *(l as *const xr::CompositionLayerQuad) })
         };
         let ordinary = quad_of(main_layer);
-        if !projected && ordinary.is_none() {
+        // THE IMMERSIVE HUD: out of a vehicle's projection the map and the quest text show over the off hand's wrist
+        // while it is looked at (wrist_glance.rs), and nowhere otherwise -- the game's own kept hidden.
+        let wrist = !projected && cvr_settings::launcher::immersive_hud();
+        if wrist {
+            let anchor = crate::wrist_glance::anchor();
+            if self.published_wrist_width <= 1.0 || anchor.is_none() || self.width == 0 || self.height == 0 {
+                cvr_gpu::hud_panel::cvr_hud_panel_set_consumer_ready(true, channel);
+                self.second_eye = false;
+                return core::ptr::null();
+            }
+        }
+        if !projected && !wrist && ordinary.is_none() {
             cvr_gpu::hud_panel::cvr_hud_panel_drop_consumer(channel); // nowhere to show it: the game's own map
             return core::ptr::null();
         }
@@ -1039,7 +1055,21 @@ impl Quad {
             let r = cvr_body::xr::rotate_vector(Quat { x: q.x, y: q.y, z: q.z, w: q.w }, v);
             xr::Vector3f { x: r.x, y: r.y, z: r.z }
         };
-        if projected {
+        if let (true, Some((watch, head))) = (wrist, crate::wrist_glance::anchor()) {
+            // Over the wrist, upright, facing the eye, at the canvas's aspect: its reference width (the quest box, the
+            // gap and the map) WIDTH, larger with what is laid out bigger (a call, the phone).
+            const WIDTH: f32 = 0.28;
+            const LIFT: f32 = 0.06;
+            let width = WIDTH * self.width as f32 / self.published_wrist_width;
+            let height = width * self.height as f32 / self.width as f32;
+            let (q, c) = crate::wrist_glance::panel_pose(watch, head, LIFT, height);
+            layer.pose = xr::Posef {
+                orientation: xr::Quaternionf { x: q.x, y: q.y, z: q.z, w: q.w },
+                position: xr::Vector3f { x: c.x, y: c.y, z: c.z },
+            };
+            layer.size = xr::Extent2Df { width, height };
+            self.second_eye = false;
+        } else if projected {
             // The map at its placement's size (a car: about 8 x 5 degrees at 1.4 m), the quest text under it: the image
             // grows downward and the map stays where it was.
             let place = minimap_placement_for(cabin.bike);

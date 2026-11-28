@@ -7,6 +7,18 @@ use crate::crt::{self, Arg};
 use core::ffi::{c_char, c_void};
 use std::sync::Mutex;
 
+/// THE IMMERSIVE HUD's hidden elements (cvr_settings::launcher::immersive_hud): the ammo counter (on the weapon
+/// instead), the crouch indicator, the button hints -- the bottom-right column of input hints (reload, quick melee,
+/// draw, crouch) and the bottom hints -- and the bottom-left quick slots and consumables (their buttons in the weapon
+/// wheel instead). Hidden over the player's own layout, which is kept as it is.
+pub const IMMERSIVE_HIDDEN: [&str; 6] =
+    ["ammo_counter", "crouch_indicator", "input_hint", "bottom_hints", "dpad_hint", "dpad_hint_consumables"];
+
+/// The element at `index` is hidden by the immersive HUD while it is on.
+pub fn immersive_hidden(index: usize) -> bool {
+    crate::launcher::immersive_hud() && ELEMENTS.get(index).is_some_and(|e| IMMERSIVE_HIDDEN.contains(&e.name))
+}
+
 /// One element: its HUD entry name, its label in the settings panel and its ini key.
 pub struct Element {
     pub name: &'static str,
@@ -382,6 +394,13 @@ mod tests {
         assert!(parsed(c"hud_element_nothing=1,2,3,4,5").is_none());
         assert!(parsed(c"HUD_ELEMENT_HEALTH=1,2,3,0.5,1").is_none());
     }
+    #[test]
+    fn the_immersive_hud_hides_known_elements() {
+        for name in IMMERSIVE_HIDDEN {
+            assert!(ELEMENTS.iter().any(|e| e.name == name), "{name} is not a HUD element");
+        }
+    }
+
     #[test]
     fn element_names_find_their_index() {
         assert_eq!(element_index(name_hash("scanner")), 39);

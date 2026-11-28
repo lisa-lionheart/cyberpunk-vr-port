@@ -2289,6 +2289,39 @@ pub unsafe extern "C" fn cvr_draw_live_controls_hud(state: *mut LiveControlsUiSt
         return false;
     };
     let mut changed = false;
+    // The immersive HUD: the launcher's switch, saved with its file at once (not part of the live snapshot).
+    let mut immersive = cvr_settings::launcher::immersive_hud();
+    if ui::checkbox(c"Immersive HUD", &mut immersive) {
+        cvr_settings::launcher::set_immersive_hud(immersive);
+    }
+    ui::tooltip(c"The ammo floats beside the weapon (once V has the hand implant), the grenade and consumable buttons\nshow in the weapon wheel, and the HUD's ammo, quick slots, crouch indicator and button hints are hidden.\nThe minimap and quest tracker float over the off hand's wrist when you look at its back, and the\nquest markers in the world show only then.");
+    ui::begin_disabled(!immersive);
+    let (wrist, head) = cvr_settings::launcher::wrist_cones();
+    let (mut wrist_f, mut head_f) = (wrist as f32, head as f32);
+    let mut cones = ui::slider_float(c"Wrist glance: wrist cone", &mut wrist_f, 2.0, 60.0, c"%.0f deg");
+    ui::tooltip(c"How far the back of the off hand's wrist may point away from the headset.");
+    cones |= ui::slider_float(c"Wrist glance: view cone", &mut head_f, 5.0, 90.0, c"%.0f deg");
+    ui::tooltip(c"How far from the middle of the view the wrist may be.");
+    if cones {
+        cvr_settings::launcher::set_wrist_cones(wrist_f.round() as i32, head_f.round() as i32);
+    }
+    // The ammo hologram's place by the gun and its size.
+    let (offset, scale) = cvr_settings::launcher::ammo_placement();
+    let mut cm = offset.map(|v| (v * 100.0) as f32);
+    let mut percent = (scale * 100.0) as f32;
+    let max_cm = cvr_settings::launcher::AMMO_OFFSET_MAX_MM as f32 * 0.1;
+    let (lo, hi) = cvr_settings::launcher::AMMO_SCALE_RANGE;
+    let mut ammo = ui::slider_float(c"Ammo counter: X offset", &mut cm[0], -max_cm, max_cm, c"%.1f cm");
+    ui::tooltip(c"Out to the side, away from the gun (toward it when negative).");
+    ammo |= ui::slider_float(c"Ammo counter: Y offset", &mut cm[1], -max_cm, max_cm, c"%.1f cm");
+    ui::tooltip(c"Up from the gun (down when negative).");
+    ammo |= ui::slider_float(c"Ammo counter: Z offset", &mut cm[2], -max_cm, max_cm, c"%.1f cm");
+    ui::tooltip(c"Forward along the barrel (back toward you when negative).");
+    ammo |= ui::slider_float(c"Ammo counter: scale", &mut percent, lo as f32, hi as f32, c"%.0f%%");
+    if ammo {
+        cvr_settings::launcher::set_ammo_placement(cm.map(|v| (v * 10.0).round() as i32), percent.round() as i32);
+    }
+    ui::end_disabled();
     changed |= checkbox_int(c"Enable HUD panel", &mut st.xrHudPanel);
     changed |= ui::combo(
         c"Follow",

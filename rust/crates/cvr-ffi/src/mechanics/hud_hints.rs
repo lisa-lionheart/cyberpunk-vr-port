@@ -94,6 +94,19 @@ fn modifier_for(kind: u8) -> Glyph {
         _ => dpad_modifier(),
     }
 }
+/// The weapon wheel's prompts (the immersive HUD, menu_wheel.rs): the chord that uses the combat gadget -- the grenade
+/// (RB: the right grip + the right stick's click) -- or the consumable (the D-pad's up: the modifier + the stick up), as
+/// two (atlas, part) glyphs for the wheel's own ink kit; the same glyphs the HUD's hints show.
+pub(super) fn wheel_prompt(gadget: bool) -> [(&'static str, String); 2] {
+    use cvr_rig::vrik::input_prompts as prompts;
+    let (first, second) = if gadget {
+        (modifier_for(prompts::CHORD_GADGET), pads("right_thumb"))
+    } else {
+        (dpad_modifier(), pads(&format!("{}_axis_up", dpad_stick())))
+    };
+    [(first.atlas, first.part), (second.atlas, second.part)]
+}
+
 /// The glyph that replaces the icon itself: LB / RB in a menu are the grips.
 fn replacement(kind: u8) -> Option<&'static str> {
     use cvr_rig::vrik::input_prompts as prompts;
