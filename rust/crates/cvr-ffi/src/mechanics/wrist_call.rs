@@ -39,7 +39,10 @@ pub(in crate::mechanics) fn tick(dt: f32) {
         return;
     }
     s.0 = 0.0;
-    let on = cvr_settings::launcher::immersive_hud() && in_call();
+    let call = in_call();
+    let on = cvr_settings::launcher::immersive_hud() && call;
+    // the phone's hotkey, with nothing to read and no call, hidden (phone_badge.rs)
+    super::phone_badge::idle_hidden(cvr_settings::launcher::immersive_hud() && !call);
     if on != s.1 {
         log!("[wrist-glance] {}\n", if on { "a call: the wrist panel opens with it" } else { "no call" });
         s.1 = on;

@@ -2,7 +2,10 @@
 //! UpdateData (on every journal change) decides it -- the unread count ("9+" past nine), or the quest circle with the
 //! quest messages' count or the quest call's icon, and the quest mark -- and leaves it in its widgets; read after it
 //! ran (game_hooks.rs), published for the menu (menu_main.rs draws it).
-use super::lobby_rtti::{self as rt, Val};
+//!
+//! THE IMMERSIVE HUD hides the hotkey itself (its icon, the button's prompt) while it has no badge -- nothing to read --
+//! and no call rings or is answered (wrist_call.rs, which calls `idle_hidden`): its root's opacity, given back after.
+use super::lobby_rtti::{self as rt, Val, A};
 use red4ext_abi::handle::Handle;
 use std::sync::Mutex;
 
@@ -17,8 +20,15 @@ pub(super) struct Badge {
 struct State {
     badge: Option<Badge>,
     revision: u64,
+    /// The hotkey's root widget, its own opacity, and whether it is hidden now.
+    root: Handle,
+    opacity: f64,
+    hidden: bool,
 }
-static STATE: Mutex<State> = Mutex::new(State { badge: None, revision: 0 });
+// SAFETY: touched on the game's main thread only (the hotkey's UpdateData, the mechanics' tick).
+unsafe impl Send for State {}
+static STATE: Mutex<State> =
+    Mutex::new(State { badge: None, revision: 0, root: Handle::null(), opacity: 1.0, hidden: false });
 
 /// An inkWidgetRef field's widget.
 fn widget(ctrl: &Handle, field: &str) -> Handle {
@@ -54,6 +64,12 @@ pub(super) fn from_hotkey(ctrl: &Handle) {
         None
     };
     let mut g = STATE.lock().unwrap_or_else(|p| p.into_inner());
+    let root = rt::obj(ctrl, "GetRootWidget", &[]);
+    if !root.is_null() && root.instance != g.root.instance {
+        g.opacity = rt::call(&root, "GetOpacity", &[]).and_then(|o| Val::of(&o).num()).unwrap_or(1.0).max(0.05);
+        g.root = root;
+        g.hidden = false;
+    }
     if g.badge != badge {
         cvr_host::log!("[VRMenu] phone badge: {badge:?} (from Rust)\n");
         g.badge = badge;
@@ -64,4 +80,22 @@ pub(super) fn from_hotkey(ctrl: &Handle) {
 pub(super) fn current() -> (Option<Badge>, u64) {
     let g = STATE.lock().unwrap_or_else(|p| p.into_inner());
     (g.badge.clone(), g.revision)
+}
+
+/// The phone's hotkey hidden while `may_hide` (the immersive HUD on, no call) and it has no badge; shown again after.
+pub(super) fn idle_hidden(may_hide: bool) {
+    let mut g = STATE.lock().unwrap_or_else(|p| p.into_inner());
+    if g.root.is_null() {
+        return;
+    }
+    let hide = may_hide && g.badge.is_none();
+    // re-applied while hidden: the game may set the opacity again
+    if hide || hide != g.hidden {
+        let opacity = if hide { 0.0 } else { g.opacity };
+        rt::call(&g.root, "SetOpacity", &[A::N(opacity)]);
+        if hide != g.hidden {
+            cvr_host::log!("[immersive-hud] phone hotkey {}\n", if hide { "hidden: nothing to read" } else { "shown" });
+            g.hidden = hide;
+        }
+    }
 }

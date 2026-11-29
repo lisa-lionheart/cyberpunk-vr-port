@@ -34,6 +34,8 @@ use crate::world_marker_math::*;
 
 #[allow(non_upper_case_globals)]
 extern "C" {
+    /// The scanner's vision (cvr-rig vrik/xinput.rs): 1 while it is up, 0 off, -1 unknown.
+    fn cvr_input_scanner_vision() -> i32;
     static CyberpunkVR_WorldMarkerStereo: AtomicI32;
     static CyberpunkVR_WorldMarkerRoots: AtomicU64;
     static CyberpunkVR_WorldMarkerQuads: AtomicU64;
@@ -1046,10 +1048,13 @@ fn note_class(controller: usize, outcome: &str) {
         cvr_host::vlog!("[world-markers] a {} marker: {outcome}\n", class.text());
     }
 }
-/// THE IMMERSIVE HUD: a quest's markers in the world only while V glances at the wrist (cvr-xr wrist_glance.rs).
+/// THE IMMERSIVE HUD: a quest's markers in the world only while V glances at the wrist (cvr-xr wrist_glance.rs) or
+/// scans.
 fn quest_hidden(controller: usize) -> bool {
     cvr_settings::launcher::immersive_hud()
         && !cvr_xr::wrist_glance::active()
+        // SAFETY: an atomic read in cvr-rig, linked into the same plugin.
+        && unsafe { cvr_input_scanner_vision() } != 1
         && class_of(controller).is_some_and(|c| c.class_name() == CName::hashed("QuestMappinController"))
 }
 fn collect_mappin(controller: usize, position: *const f32) {
